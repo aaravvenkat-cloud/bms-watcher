@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "consecutive_failures": 3,
+    "consecutive_failures": 0,
     "warned": false
   },
   "ALUC_0926": {
@@ -22,5 +22,9 @@
   "PARADISE_BMS_0923": {
     "live": false,
     "hash": null
+  },
+  "BWCB_1216": {
+    "live": true,
+    "hash": "602f6467622a8410a1ce0feae60027078780d4188c3730a57b6bde47f50b8bb0"
   }
 }
