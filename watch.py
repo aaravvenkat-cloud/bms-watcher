@@ -11,15 +11,8 @@ from playwright.sync_api import sync_playwright
 
 STATE_FILE = Path("state.json")
 FAIL_THRESHOLD = 6  # ~1hr of consecutive failures at a 10min schedule before we warn once
-SHOWTIME_RE = re.compile(r"\d{1,2}:\d{2}\s?(AM|PM)", re.I)
+SHOWTIME_RE = re.compile(r"\b\d{1,2}:\d{2}\s?(AM|PM)\b", re.I)
 
-# type "cinema_date": a single cinema's day page. BookMyShow silently redirects
-# an out-of-window date back to today, so "live" means the URL held on the
-# requested date after the redirect logic had a chance to fire.
-#
-# type "movie_listing": a movie-wide listing across cinemas (BookMyShow or
-# District). No redirect happens here; a not-yet-published date just renders
-# with no showtimes at all, so "live" means at least one showtime is present.
 TARGETS = [
     {
         "key": "BWCB_1216",
@@ -40,6 +33,13 @@ TARGETS = [
         "label": "Dune: Part Three - BookMyShow (Coimbatore, English) - 16 Dec",
         "url": "https://in.bookmyshow.com/movies/coimbatore/dune-part-three/buytickets/ET00526290/20261216?etCodes=*&language=english&refEventCode=ET00526290",
         "type": "movie_listing",
+    },
+    {
+        "key": "DUNE3_SEATS_1216",
+        "label": "Dune: Part Three (Rows A-H, Coimbatore) - 16 Dec",
+        "url": "https://in.bookmyshow.com/movies/coimbatore/dune-part-three/buytickets/ET00526290/20261216?etCodes=*&language=english&refEventCode=ET00526290",
+        "type": "seat_check",
+        "target_rows": ["A", "B", "C", "D", "E", "F", "G", "H"],
     },
 ]
 
@@ -80,7 +80,8 @@ def new_page(browser):
     return context, context.new_page()
 
 
-REDIRECT_POLL_SECONDS = 10  # how long to wait for the SPA's date-fallback redirect to fire
+REDIRECT_POLL_SECONDS = 10
+CONTENT_POLL_SECONDS = 12
 
 
 def page_text(page):
@@ -91,11 +92,6 @@ def page_text(page):
 
 
 def check_cinema_date(page, target):
-    # The redirect-to-today logic runs asynchronously after load, and its
-    # timing varies with network latency (it fires slower from GitHub's
-    # runners than from a nearby machine). Poll instead of a fixed sleep,
-    # and only conclude "live" once the URL has held steady for the full
-    # window -- concluding early risks a false "live" positive.
     deadline = time.monotonic() + REDIRECT_POLL_SECONDS
     while time.monotonic() < deadline:
         if target["date"] not in page.url:
@@ -107,16 +103,7 @@ def check_cinema_date(page, target):
     return live, text
 
 
-CONTENT_POLL_SECONDS = 12  # how long to wait for client-side rendering to finish
-
-
 def check_movie_listing(page, target):
-    # No redirect on these pages: a not-yet-published date just renders with
-    # no showtimes. "Live" = at least one showtime is actually on the page.
-    # Rendering timing varies with network latency same as the cinema_date
-    # redirect does (worse from GitHub's runners than a nearby machine), so
-    # poll instead of a fixed wait -- a fixed wait that's too short reads as
-    # a false "not live" and silently swallows the real notification.
     deadline = time.monotonic() + CONTENT_POLL_SECONDS
     text = ""
     live = False
@@ -132,11 +119,112 @@ def check_movie_listing(page, target):
     return live, (text if live else "")
 
 
+def extract_rows_from_payload(data, target_rows):
+    """Parse BookMyShow seat layout JSON for open seats in target_rows."""
+    open_by_row = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "PhyRowId" in node and "objSeat" in node:
+                row_id = str(node["PhyRowId"]).strip().upper()
+                if row_id in target_rows:
+                    seats = node.get("objSeat") or []
+                    avail = [
+                        s.get("SeatId") or s.get("GridSeatNum") or "?"
+                        for s in seats
+                        if str(s.get("SeatStatus")) == "0"
+                    ]
+                    if avail:
+                        open_by_row.setdefault(row_id, []).extend(avail)
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(data)
+    return open_by_row
+
+
+def check_seats(page, target):
+    """Click each visible showtime on the page and check for open seats in target_rows."""
+    if target.get("date"):
+        live, _ = check_cinema_date(page, target)
+    else:
+        live, _ = check_movie_listing(page, target)
+
+    if not live:
+        return False, ""
+
+    target_rows = {r.upper() for r in target.get("target_rows", ["A", "B", "C", "D", "E", "F", "G", "H"])}
+    listing_url = page.url
+    captured_layouts = []
+
+    def handle_response(resp):
+        if resp.status == 200 and "json" in resp.headers.get("content-type", ""):
+            try:
+                body = resp.json()
+                if "objRow" in json.dumps(body):
+                    captured_layouts.append(body)
+            except Exception:
+                pass
+
+    page.on("response", handle_response)
+
+    # Collect all showtime pills on the page (handles duplicate times across different cinemas)
+    showtime_locators = page.locator("div, a, button").filter(has_text=re.compile(r"^\d{1,2}:\d{2}\s?(AM|PM)$", re.I))
+    count = showtime_locators.count()
+
+    matches = []
+    for idx in range(count):
+        captured_layouts.clear()
+        try:
+            pill = showtime_locators.nth(idx)
+            if not pill.is_visible(timeout=1500):
+                continue
+            showtime_str = pill.inner_text().strip()
+            pill.click(timeout=3000)
+            page.wait_for_timeout(1200)
+
+            for btn_label in ("Accept", "Select Seats", "Proceed"):
+                btn = page.get_by_role("button", name=re.compile(btn_label, re.I)).first
+                if btn.is_visible(timeout=800):
+                    btn.click()
+                    page.wait_for_timeout(1500)
+
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not captured_layouts:
+                page.wait_for_timeout(300)
+
+            open_by_row = {}
+            for payload in captured_layouts:
+                found = extract_rows_from_payload(payload, target_rows)
+                for r, s_list in found.items():
+                    open_by_row.setdefault(r, []).extend(s_list)
+
+            if open_by_row:
+                row_summary = ", ".join(
+                    f"Row {r} ({len(open_by_row[r])} free)" for r in sorted(open_by_row)
+                )
+                matches.append(f"Slot #{idx + 1} ({showtime_str}): {row_summary}")
+
+        except Exception as e:
+            print(f"[debug] {target['key']} skipped slot #{idx + 1}: {e}")
+        finally:
+            if page.url != listing_url:
+                page.goto(listing_url, wait_until="load", timeout=30000)
+                page.wait_for_timeout(1500)
+            else:
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(500)
+
+    if not matches:
+        return False, ""
+
+    return True, "\n".join(matches)
+
+
 def check(browser, target):
-    # A fresh context per target matters: reusing one page across sequential
-    # navigations leaves client-side state primed so a cinema_date page stops
-    # redirecting a not-yet-bookable date back to today, producing false
-    # "live" results.
     context, page = new_page(browser)
     try:
         wait_until = "networkidle" if target["type"] == "cinema_date" else "load"
@@ -149,11 +237,13 @@ def check(browser, target):
 
         if target["type"] == "cinema_date":
             live, text = check_cinema_date(page, target)
+        elif target["type"] == "seat_check":
+            live, text = check_seats(page, target)
         else:
             live, text = check_movie_listing(page, target)
 
         digest = hashlib.sha256(text.encode()).hexdigest() if text else None
-        return live, digest
+        return live, digest, text
     finally:
         context.close()
 
@@ -177,7 +267,7 @@ def main():
             key = target["key"]
             prev = state.get(key, {"live": False, "hash": None})
             try:
-                live, digest = check(browser, target)
+                live, digest, text = check(browser, target)
                 any_success = True
             except Exception as e:
                 print(f"[warn] {key} check failed: {e}")
@@ -185,13 +275,20 @@ def main():
                 time.sleep(random.uniform(3, 6))
                 continue
 
-            is_movie = target["type"] == "movie_listing"
-            if live and not prev.get("live"):
-                verb = "Shows just opened" if is_movie else "Booking page is now LIVE"
-                notifications.append(f"{verb} for {target['label']}:\n{target['url']}")
-            elif live and prev.get("live") and digest != prev.get("hash"):
-                verb = "Showtimes changed" if is_movie else "Booking page changed"
-                notifications.append(f"{verb} for {target['label']}:\n{target['url']}")
+            t_type = target["type"]
+            if t_type == "seat_check":
+                if live and (not prev.get("live") or digest != prev.get("hash")):
+                    notifications.append(
+                        f"Seats available in rows A-H for {target['label']}:\n{text}\n\n{target['url']}"
+                    )
+            else:
+                is_movie = t_type == "movie_listing"
+                if live and not prev.get("live"):
+                    verb = "Shows just opened" if is_movie else "Booking page is now LIVE"
+                    notifications.append(f"{verb} for {target['label']}:\n{target['url']}")
+                elif live and prev.get("live") and digest != prev.get("hash"):
+                    verb = "Showtimes changed" if is_movie else "Booking page changed"
+                    notifications.append(f"{verb} for {target['label']}:\n{target['url']}")
 
             state[key] = {"live": live, "hash": digest}
             time.sleep(random.uniform(2, 4))
