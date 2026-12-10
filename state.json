@@ -26,5 +26,17 @@
   "BWCB_1216": {
     "live": true,
     "hash": "602f6467622a8410a1ce0feae60027078780d4188c3730a57b6bde47f50b8bb0"
+  },
+  "BWCB_1217": {
+    "live": true,
+    "hash": "0afaa99e07748a3b1288c7dcc570e099ee6290db1205424e1a274a91241457d7"
+  },
+  "DUNE3_BMS_1216": {
+    "live": true,
+    "hash": "f443b8c9d48161ac2be7cc8e35259e4ed377bdd332e7cb524d7d85b8b51e637b"
+  },
+  "DUNE3_SEATS_1216": {
+    "live": false,
+    "hash": null
   }
 }
