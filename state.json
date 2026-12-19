@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "consecutive_failures": 4,
+    "consecutive_failures": 0,
     "warned": false
   },
   "ALUC_0926": {
@@ -28,8 +28,8 @@
     "hash": null
   },
   "BWCB_1217": {
-    "live": true,
-    "hash": "f58bddac058f72a5fcf8b88ffacb2b4feec98ba60f73d9d3a9587aca0425919e"
+    "live": false,
+    "hash": null
   },
   "DUNE3_BMS_1216": {
     "live": true,
