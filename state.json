@@ -1,7 +1,7 @@
 {
   "_meta": {
-    "consecutive_failures": 41,
-    "warned": true
+    "consecutive_failures": 0,
+    "warned": false
   },
   "ALUC_0926": {
     "live": false,
@@ -32,8 +32,8 @@
     "hash": null
   },
   "DUNE3_BMS_1216": {
-    "live": true,
-    "hash": "f443b8c9d48161ac2be7cc8e35259e4ed377bdd332e7cb524d7d85b8b51e637b"
+    "live": false,
+    "hash": null
   },
   "DUNE3_SEATS_1216": {
     "live": false,
