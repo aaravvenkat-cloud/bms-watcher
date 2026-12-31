@@ -1,7 +1,7 @@
 {
   "_meta": {
-    "consecutive_failures": 5,
-    "warned": false
+    "consecutive_failures": 6,
+    "warned": true
   },
   "ALUC_0926": {
     "live": false,
